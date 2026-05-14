@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# dseek-stop NAME
+# Kill the tmux window for worker NAME in the dseek session.
+set -euo pipefail
+
+SESSION="dseek"
+NAME="${1:-}"
+
+[[ -z "$NAME" ]] && { echo "usage: dseek-stop NAME" >&2; exit 64; }
+
+if ! tmux list-windows -t "$SESSION" -F '#W' 2>/dev/null | grep -qx "$NAME"; then
+    echo "no worker named '$NAME' in session '$SESSION'" >&2
+    exit 1
+fi
+
+tmux kill-window -t "$SESSION:$NAME"

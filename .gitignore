@@ -1,0 +1,23 @@
+# Secrets — never commit
+.env
+.env.*
+*.key
+*.pem
+secrets/
+.dseek-api-key
+.claude/settings.local.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# PowerShell helper build artifacts (the published dseek-pty.exe IS committed; intermediates are not)
+bin/dseek-pty/bin/
+bin/dseek-pty/obj/
+
+# Runtime / logs
+*.log

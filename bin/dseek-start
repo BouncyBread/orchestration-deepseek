@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# dseek-start NAME [--workdir DIR]
+# Phase-0 bootstrap: hand-written. Spawn a DeepSeek worker in tmux window dseek:NAME.
+set -euo pipefail
+
+SESSION="dseek"
+NAME=""
+WORKDIR=""
+SYSTEM_FILE=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --workdir) WORKDIR="$2"; shift 2 ;;
+        --system)  SYSTEM_FILE="$2"; shift 2 ;;
+        -h|--help) echo "usage: dseek-start NAME [--workdir DIR] [--system FILE]"; exit 0 ;;
+        --) shift; break ;;
+        -*) echo "unknown flag: $1" >&2; exit 64 ;;
+        *) NAME="$1"; shift ;;
+    esac
+done
+
+[[ -z "$NAME" ]] && { echo "usage: dseek-start NAME [--workdir DIR] [--system FILE]" >&2; exit 64; }
+if [[ -n "$SYSTEM_FILE" ]]; then
+    [[ -r "$SYSTEM_FILE" ]] || { echo "system prompt file not readable: $SYSTEM_FILE" >&2; exit 1; }
+    SYSTEM_FILE="$(cd "$(dirname "$SYSTEM_FILE")" && pwd)/$(basename "$SYSTEM_FILE")"
+fi
+[[ -z "${DEEPSEEK_API_KEY:-}" ]] && { echo "DEEPSEEK_API_KEY not set" >&2; exit 1; }
+
+WORKDIR="${WORKDIR:-$PWD}"
+WORKDIR="$(cd "$WORKDIR" && pwd)"
+
+if tmux list-windows -t "$SESSION" -F '#W' 2>/dev/null | grep -qx "$NAME"; then
+    echo "worker '$NAME' already exists" >&2
+    exit 1
+fi
+
+CLAUDE_CMD="${DSEEK_CLAUDE_CMD:-claude --permission-mode auto}"
+if [[ -n "$SYSTEM_FILE" ]]; then
+    CLAUDE_CMD="$CLAUDE_CMD --append-system-prompt \"\$(cat $(printf %q "$SYSTEM_FILE"))\""
+fi
+
+WORKER_CMD=$(printf 'cd %q && unset ANTHROPIC_API_KEY && export ANTHROPIC_BASE_URL=%q ANTHROPIC_AUTH_TOKEN=%q ANTHROPIC_DEFAULT_OPUS_MODEL=%q ANTHROPIC_DEFAULT_SONNET_MODEL=%q ANTHROPIC_DEFAULT_HAIKU_MODEL=%q && exec %s' \
+    "$WORKDIR" \
+    "https://api.deepseek.com/anthropic" \
+    "$DEEPSEEK_API_KEY" \
+    "deepseek-v4-pro" \
+    "deepseek-v4-pro" \
+    "deepseek-v4-flash" \
+    "$CLAUDE_CMD")
+
+if tmux has-session -t "$SESSION" 2>/dev/null; then
+    tmux new-window -t "$SESSION" -n "$NAME" "$WORKER_CMD"
+else
+    tmux new-session -d -s "$SESSION" -n "$NAME" "$WORKER_CMD"
+fi
+
+# Auto-dismiss the workspace-trust dialog if it appears.
+# The default highlighted option is "1. Yes, I trust this folder", so Enter accepts.
+# Poll the pane for up to 10s; if we see the trust prompt, send Enter; otherwise proceed.
+TARGET="$SESSION:$NAME"
+for _ in $(seq 1 20); do
+    sleep 0.5
+    if tmux capture-pane -p -t "$TARGET" 2>/dev/null | grep -q "trust this folder"; then
+        tmux send-keys -t "$TARGET" Enter
+        break
+    fi
+    # Bail early if a typical claude prompt is already visible (already trusted)
+    if tmux capture-pane -p -t "$TARGET" 2>/dev/null | grep -qE '(│ > |Welcome to Claude Code)'; then
+        break
+    fi
+done
+
+echo "started worker '$NAME' in tmux session '$SESSION' (workdir: $WORKDIR)"
+echo "attach with: tmux attach -t $SESSION"

@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(dseek-start:*)",
+      "Bash(dseek-send:*)",
+      "Bash(dseek-list:*)",
+      "Bash(dseek-stop:*)",
+      "Bash(dseek-start.ps1:*)",
+      "Bash(dseek-send.ps1:*)",
+      "Bash(dseek-list.ps1:*)",
+      "Bash(dseek-stop.ps1:*)",
+      "Bash(bats tests/*)",
+      "Bash(bats tests)"
+    ]
+  }
+}

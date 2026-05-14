@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# dseek-send NAME PROMPT [--timeout SEC]
+# Send PROMPT to worker NAME, wait for the per-invocation sentinel, print response.
+set -eu
+
+SESSION="dseek"
+TIMEOUT=300
+IDLE_LIMIT=60
+
+positional=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --timeout) TIMEOUT="$2"; shift 2 ;;
+        -h|--help) echo "usage: dseek-send NAME PROMPT [--timeout SEC]"; exit 0 ;;
+        --) shift; while [[ $# -gt 0 ]]; do positional+=("$1"); shift; done ;;
+        -*) echo "unknown flag: $1" >&2; exit 64 ;;
+        *) positional+=("$1"); shift ;;
+    esac
+done
+
+NAME="${positional[0]:-}"
+PROMPT="${positional[1]:-}"
+
+[[ -z "$NAME" || -z "$PROMPT" ]] && { echo "usage: dseek-send NAME PROMPT [--timeout SEC]" >&2; exit 64; }
+
+tmux list-windows -t "$SESSION" -F '#W' 2>/dev/null | grep -qx "$NAME" \
+    || { echo "no worker named '$NAME' in session '$SESSION'" >&2; exit 1; }
+
+TARGET="$SESSION:$NAME"
+
+# Per-invocation unique sentinel: appears in prompt echo (1 hit) and in worker reply (2nd hit).
+RUN_ID="$(date +%s)-$$-$RANDOM"
+SENTINEL="===DSEEK-DONE-${RUN_ID}==="
+
+# Capture pre-send baseline (so we can slice the new content after the run).
+PROMPT_FILE=$(mktemp)
+trap 'rm -f "$PROMPT_FILE"' EXIT
+
+FULL_PROMPT="${PROMPT}
+
+When fully done with this task, output exactly this line on its own:
+${SENTINEL}"
+
+printf '%s' "$FULL_PROMPT" > "$PROMPT_FILE"
+tmux load-buffer -b dseek-prompt "$PROMPT_FILE"
+tmux paste-buffer -b dseek-prompt -t "$TARGET" -d
+# Two Enters: one to commit, one in case the input box swallows the first.
+tmux send-keys -t "$TARGET" Enter
+sleep 0.2
+tmux send-keys -t "$TARGET" Enter
+
+slice_new_output() {
+    # The sentinel is unique per invocation. It appears twice in the pane:
+    # once in the prompt-echo and once in the worker's emission.
+    # Skip everything up to and including the first sentinel; print until the second.
+    tmux capture-pane -p -t "$TARGET" -S - 2>/dev/null \
+        | awk -v s="$SENTINEL" '
+            BEGIN { phase = 0 }
+            phase == 0 {
+                if (index($0, s)) { phase = 1 }
+                next
+            }
+            phase == 1 {
+                if (index($0, s)) { exit }
+                print
+            }
+        '
+}
+
+deadline=$(( $(date +%s) + TIMEOUT ))
+last_hash=""
+idle_since=$(date +%s)
+
+while true; do
+    now=$(date +%s)
+    if (( now > deadline )); then
+        slice_new_output
+        echo "dseek-send: timeout after ${TIMEOUT}s without sentinel" >&2
+        exit 2
+    fi
+
+    # Count sentinel occurrences; need >= 2 (one from prompt echo, one from worker emission).
+    count=$(tmux capture-pane -p -t "$TARGET" -S - 2>/dev/null | grep -cF "$SENTINEL" || true)
+    if [[ "${count:-0}" -ge 2 ]]; then
+        slice_new_output
+        exit 0
+    fi
+
+    pane_hash=$(tmux capture-pane -p -t "$TARGET" -S - 2>/dev/null | shasum 2>/dev/null | awk '{print $1}')
+    if [[ -n "${pane_hash:-}" ]]; then
+        if [[ "$pane_hash" == "$last_hash" ]]; then
+            if (( now - idle_since >= IDLE_LIMIT )); then
+                slice_new_output
+                echo "dseek-send: idle for ${IDLE_LIMIT}s without sentinel" >&2
+                exit 3
+            fi
+        else
+            last_hash="$pane_hash"
+            idle_since=$now
+        fi
+    fi
+
+    sleep 0.5
+done
