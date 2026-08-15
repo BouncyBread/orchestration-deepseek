@@ -74,6 +74,13 @@ if ($System) {
     $claudeArgs += @('--append-system-prompt', $sysContent)
 }
 
+# Both deepseek-v4-pro and deepseek-v4-flash have a 1M-token context window, but Claude
+# Code doesn't recognise those model IDs and falls back to assuming 200k — so it
+# auto-compacted workers at a fifth of their real window. CLAUDE_CODE_MAX_CONTEXT_TOKENS
+# is only honoured for models whose resolved ID doesn't start with "claude-", which both
+# DeepSeek IDs satisfy. Override with DSEEK_MAX_CONTEXT_TOKENS if the API ever changes.
+$maxContextTokens = if ($env:DSEEK_MAX_CONTEXT_TOKENS) { $env:DSEEK_MAX_CONTEXT_TOKENS } else { '1000000' }
+
 # Env overrides for the child Claude process.
 $envArgs = @(
     '--env', 'ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic',
@@ -81,6 +88,7 @@ $envArgs = @(
     '--env', 'ANTHROPIC_DEFAULT_OPUS_MODEL=deepseek-v4-pro',
     '--env', 'ANTHROPIC_DEFAULT_SONNET_MODEL=deepseek-v4-pro',
     '--env', 'ANTHROPIC_DEFAULT_HAIKU_MODEL=deepseek-v4-flash',
+    '--env', "CLAUDE_CODE_MAX_CONTEXT_TOKENS=$maxContextTokens",
     '--env', 'ANTHROPIC_API_KEY='   # blank out, mirroring `unset` in bash
 )
 

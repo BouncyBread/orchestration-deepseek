@@ -39,13 +39,21 @@ if [[ -n "$SYSTEM_FILE" ]]; then
     CLAUDE_CMD="$CLAUDE_CMD --append-system-prompt \"\$(cat $(printf %q "$SYSTEM_FILE"))\""
 fi
 
-WORKER_CMD=$(printf 'cd %q && unset ANTHROPIC_API_KEY && export ANTHROPIC_BASE_URL=%q ANTHROPIC_AUTH_TOKEN=%q ANTHROPIC_DEFAULT_OPUS_MODEL=%q ANTHROPIC_DEFAULT_SONNET_MODEL=%q ANTHROPIC_DEFAULT_HAIKU_MODEL=%q && exec %s' \
+# Both deepseek-v4-pro and deepseek-v4-flash have a 1M-token context window, but Claude
+# Code doesn't recognise those model IDs and falls back to assuming 200k — so it
+# auto-compacted workers at a fifth of their real window. CLAUDE_CODE_MAX_CONTEXT_TOKENS
+# is only honoured for models whose resolved ID doesn't start with "claude-", which both
+# DeepSeek IDs satisfy. Override with DSEEK_MAX_CONTEXT_TOKENS if the API ever changes.
+MAX_CONTEXT_TOKENS="${DSEEK_MAX_CONTEXT_TOKENS:-1000000}"
+
+WORKER_CMD=$(printf 'cd %q && unset ANTHROPIC_API_KEY && export ANTHROPIC_BASE_URL=%q ANTHROPIC_AUTH_TOKEN=%q ANTHROPIC_DEFAULT_OPUS_MODEL=%q ANTHROPIC_DEFAULT_SONNET_MODEL=%q ANTHROPIC_DEFAULT_HAIKU_MODEL=%q CLAUDE_CODE_MAX_CONTEXT_TOKENS=%q && exec %s' \
     "$WORKDIR" \
     "https://api.deepseek.com/anthropic" \
     "$DEEPSEEK_API_KEY" \
     "deepseek-v4-pro" \
     "deepseek-v4-pro" \
     "deepseek-v4-flash" \
+    "$MAX_CONTEXT_TOKENS" \
     "$CLAUDE_CMD")
 
 if tmux has-session -t "$SESSION" 2>/dev/null; then

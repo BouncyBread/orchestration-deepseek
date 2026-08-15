@@ -113,7 +113,17 @@ ANTHROPIC_AUTH_TOKEN=$DEEPSEEK_API_KEY
 ANTHROPIC_DEFAULT_OPUS_MODEL=deepseek-v4-pro
 ANTHROPIC_DEFAULT_SONNET_MODEL=deepseek-v4-pro
 ANTHROPIC_DEFAULT_HAIKU_MODEL=deepseek-v4-flash
+CLAUDE_CODE_MAX_CONTEXT_TOKENS=1000000
 ```
+
+Both DeepSeek V4 models have a **1,048,576-token** context window (confirmed by the API's
+own over-length error). Claude Code doesn't recognise those model IDs, so without the last
+line it assumes 200k and auto-compacts workers at a fifth of their real window. The env var
+is only honoured for models whose resolved ID doesn't start with `claude-`, which both
+DeepSeek IDs satisfy. It's set to a round 1,000,000 rather than the exact ceiling to leave
+headroom — Claude Code estimates usage with Claude's tokenizer, not DeepSeek's, so a
+zero-margin setting risks a hard 400 instead of a compact. Override with
+`DSEEK_MAX_CONTEXT_TOKENS`.
 
 `dseek-send` appends a per-invocation sentinel (`===DSEEK-DONE-{ts}-{pid}-{rand}===`) to the prompt, pastes both into the worker, then polls the worker's pane (tmux on bash; named pipe + ANSI-stripped transcript on Windows) for two occurrences of the sentinel — one in the prompt echo, one in the worker's reply. Output between them is the response.
 
