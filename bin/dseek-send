@@ -10,13 +10,20 @@ SESSION="dseek"
 # set DSEEK_TIMEOUT/DSEEK_IDLE) for those.
 TIMEOUT="${DSEEK_TIMEOUT:-300}"
 IDLE_LIMIT="${DSEEK_IDLE:-180}"
+# --report PATH: ask the worker to write its answer to PATH and wait for that file
+# instead of scraping the pane for the sentinel. Pane-scraping loses the response to
+# timeouts, idle aborts and scrollback; a file survives all three. Prefer it for
+# anything long-running. PATH must be absolute — the worker may cd during the task,
+# so a relative path is not reliably resolvable from here.
+REPORT_FILE=""
 
 positional=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --timeout) TIMEOUT="$2"; shift 2 ;;
         --idle) IDLE_LIMIT="$2"; shift 2 ;;
-        -h|--help) echo "usage: dseek-send NAME PROMPT [--timeout SEC] [--idle SEC]"; exit 0 ;;
+        --report) REPORT_FILE="$2"; shift 2 ;;
+        -h|--help) echo "usage: dseek-send NAME PROMPT [--timeout SEC] [--idle SEC] [--report ABS_PATH]"; exit 0 ;;
         --) shift; while [[ $# -gt 0 ]]; do positional+=("$1"); shift; done ;;
         -*) echo "unknown flag: $1" >&2; exit 64 ;;
         *) positional+=("$1"); shift ;;
@@ -41,7 +48,23 @@ SENTINEL="===DSEEK-DONE-${RUN_ID}==="
 PROMPT_FILE=$(mktemp)
 trap 'rm -f "$PROMPT_FILE"' EXIT
 
-FULL_PROMPT="${PROMPT}
+if [[ -n "$REPORT_FILE" ]]; then
+    case "$REPORT_FILE" in
+        /*) : ;;
+        *) echo "dseek-send: --report path must be absolute: $REPORT_FILE" >&2; exit 64 ;;
+    esac
+    rm -f "$REPORT_FILE"
+    REPORT_INSTRUCTION="
+
+When you have finished, write your complete findings to this exact absolute path:
+${REPORT_FILE}
+Write the full report to that file — it is the deliverable, not your chat reply. Write it
+as the last thing you do, in a single write, once you are done working."
+else
+    REPORT_INSTRUCTION=""
+fi
+
+FULL_PROMPT="${PROMPT}${REPORT_INSTRUCTION}
 
 When fully done with this task, output exactly this line on its own:
 ${SENTINEL}"
@@ -76,17 +99,45 @@ deadline=$(( $(date +%s) + TIMEOUT ))
 last_hash=""
 idle_since=$(date +%s)
 
+report_stable_since=0
+
 while true; do
     now=$(date +%s)
     if (( now > deadline )); then
+        if [[ -n "$REPORT_FILE" && -s "$REPORT_FILE" ]]; then
+            cat "$REPORT_FILE"
+            exit 0
+        fi
         slice_new_output
         echo "dseek-send: timeout after ${TIMEOUT}s without sentinel" >&2
         exit 2
     fi
 
+    # Report-file mode: the file is the deliverable. Wait for it to appear and stop
+    # growing (two consecutive same-size samples ~1s apart) so we never print a
+    # half-written report, then emit it and finish — regardless of the sentinel.
+    if [[ -n "$REPORT_FILE" ]]; then
+        if [[ -s "$REPORT_FILE" ]]; then
+            size=$(wc -c < "$REPORT_FILE" 2>/dev/null || echo 0)
+            if [[ "$size" == "${last_report_size:-}" ]]; then
+                if (( report_stable_since > 0 && now - report_stable_since >= 1 )); then
+                    cat "$REPORT_FILE"
+                    exit 0
+                fi
+            else
+                last_report_size="$size"
+                report_stable_since=$now
+            fi
+        fi
+    fi
+
     # Count sentinel occurrences; need >= 2 (one from prompt echo, one from worker emission).
     count=$(tmux capture-pane -p -t "$TARGET" -S - 2>/dev/null | grep -cF "$SENTINEL" || true)
     if [[ "${count:-0}" -ge 2 ]]; then
+        if [[ -n "$REPORT_FILE" && -s "$REPORT_FILE" ]]; then
+            cat "$REPORT_FILE"
+            exit 0
+        fi
         slice_new_output
         exit 0
     fi
@@ -94,7 +145,9 @@ while true; do
     pane_hash=$(tmux capture-pane -p -t "$TARGET" -S - 2>/dev/null | shasum 2>/dev/null | awk '{print $1}')
     if [[ -n "${pane_hash:-}" ]]; then
         if [[ "$pane_hash" == "$last_hash" ]]; then
-            if (( now - idle_since >= IDLE_LIMIT )); then
+            # In report mode a quiet pane is normal (the worker may be composing a long
+            # file), so only the hard deadline applies.
+            if [[ -z "$REPORT_FILE" ]] && (( now - idle_since >= IDLE_LIMIT )); then
                 slice_new_output
                 echo "dseek-send: idle for ${IDLE_LIMIT}s without sentinel" >&2
                 exit 3
