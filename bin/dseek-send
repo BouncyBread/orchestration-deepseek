@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
-# dseek-send NAME PROMPT [--timeout SEC]
+# dseek-send NAME PROMPT [--timeout SEC] [--idle SEC]
 # Send PROMPT to worker NAME, wait for the per-invocation sentinel, print response.
 set -eu
 
 SESSION="dseek"
-TIMEOUT=300
-IDLE_LIMIT=60
+# Defaults suit short mechanical tasks. Research and max-effort runs routinely
+# think for longer than the old 60s idle window between pane updates, which
+# aborted the wait while the worker was still going — pass --idle/--timeout (or
+# set DSEEK_TIMEOUT/DSEEK_IDLE) for those.
+TIMEOUT="${DSEEK_TIMEOUT:-300}"
+IDLE_LIMIT="${DSEEK_IDLE:-180}"
 
 positional=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --timeout) TIMEOUT="$2"; shift 2 ;;
-        -h|--help) echo "usage: dseek-send NAME PROMPT [--timeout SEC]"; exit 0 ;;
+        --idle) IDLE_LIMIT="$2"; shift 2 ;;
+        -h|--help) echo "usage: dseek-send NAME PROMPT [--timeout SEC] [--idle SEC]"; exit 0 ;;
         --) shift; while [[ $# -gt 0 ]]; do positional+=("$1"); shift; done ;;
         -*) echo "unknown flag: $1" >&2; exit 64 ;;
         *) positional+=("$1"); shift ;;

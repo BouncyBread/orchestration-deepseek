@@ -54,18 +54,26 @@ else
     tmux new-session -d -s "$SESSION" -n "$NAME" "$WORKER_CMD"
 fi
 
-# Auto-dismiss the workspace-trust dialog if it appears.
-# The default highlighted option is "1. Yes, I trust this folder", so Enter accepts.
-# Poll the pane for up to 10s; if we see the trust prompt, send Enter; otherwise proceed.
+# Auto-dismiss the startup dialogs if they appear.
+#   - workspace trust: default option is "1. Yes, I trust this folder", so Enter accepts.
+#   - "Set up auto mode?": has no safe default and blocks the worker indefinitely — a
+#     worker that hits this sits at the dialog forever and every dseek-send against it
+#     times out, so Escape it.
+# Poll the pane for up to 10s.
 TARGET="$SESSION:$NAME"
 for _ in $(seq 1 20); do
     sleep 0.5
-    if tmux capture-pane -p -t "$TARGET" 2>/dev/null | grep -q "trust this folder"; then
+    pane=$(tmux capture-pane -p -t "$TARGET" 2>/dev/null || true)
+    if grep -q "trust this folder" <<<"$pane"; then
         tmux send-keys -t "$TARGET" Enter
-        break
+        continue
+    fi
+    if grep -qE 'Set up auto mode|customizes auto mode' <<<"$pane"; then
+        tmux send-keys -t "$TARGET" Escape
+        continue
     fi
     # Bail early if a typical claude prompt is already visible (already trusted)
-    if tmux capture-pane -p -t "$TARGET" 2>/dev/null | grep -qE '(│ > |Welcome to Claude Code)'; then
+    if grep -qE '(│ > |Welcome to Claude Code)' <<<"$pane"; then
         break
     fi
 done
